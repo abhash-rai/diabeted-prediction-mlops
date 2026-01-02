@@ -1,0 +1,9 @@
+All relevant docker container names:
+    
+    minio/minio
+        MINIO_ROOT_USER=minio
+        MINIO_ROOT_PASSWORD=minio123
+
+    mlops-mariadb-columnstore
+        Root user = root
+        Root password = mlops_root

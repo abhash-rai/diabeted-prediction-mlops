@@ -1,0 +1,12 @@
+**/__pycache__
+**/.vscode
+dataset/
+mlops/jupyter_notebooks/
+mlops/logs/
+mlops/mariadb_data/
+mlops/minio_data/
+mlops/plugins/
+mlops/postgres_data/
+mlops/redis_data/
+mlops/jupyter_notebooks/
+mlops/jupyter_notebooks/
