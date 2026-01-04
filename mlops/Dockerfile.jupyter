@@ -1,5 +1,14 @@
-FROM jupyter/scipy-notebook:python-3.10
+FROM jupyter/scipy-notebook:latest
 
-COPY ./requirements-jupyter.txt /tmp/requirements.txt
+USER root
 
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+# Copy requirements file
+COPY requirements-jupyter.txt /tmp/requirements-jupyter.txt
+
+# Install Python packages
+RUN pip install --no-cache-dir -r /tmp/requirements-jupyter.txt
+
+# Switch back to jovyan user
+USER jovyan
+
+WORKDIR /home/jovyan/work

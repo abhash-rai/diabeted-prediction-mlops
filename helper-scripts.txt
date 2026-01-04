@@ -1,5 +1,9 @@
-(base) abhash@Ubuntu:~/CMP6230/mlops$ docker exec mlops-airflow-scheduler python /opt/airflow/dags/etl.py
-Traceback (most recent call last):
-  File "/opt/airflow/dags/etl.py", line 2, in <module>
-    from minio import Minio
-ModuleNotFoundError: No module named 'minio'
+
+Running dags in docker env:
+docker exec mlops-airflow-scheduler python /opt/airflow/dags/etl.py
+
+
+Redis keys check:
+docker compose exec redis redis-cli
+KEYS *
+
