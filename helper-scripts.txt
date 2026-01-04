@@ -7,3 +7,4 @@ Redis keys check:
 docker compose exec redis redis-cli
 KEYS *
 
+docker compose down --remove-orphans

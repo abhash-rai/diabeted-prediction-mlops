@@ -6,8 +6,8 @@ x-airflow-common:
     &airflow-common-env
     AIRFLOW__CORE__EXECUTOR: CeleryExecutor
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
-    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@postgres/airflow
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
     AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
     AIRFLOW__CORE__FERNET_KEY: ''
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
@@ -44,8 +44,8 @@ services:
       - "9000:9000"      # API port
       - "9001:9001"      # Console UI port
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     volumes:
       - ${PROJ_DIR:-.}/minio-data:/data
     command: server /data --console-address ":9001"
@@ -56,19 +56,95 @@ services:
       retries: 3
     restart: always
 
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
+      mc mb myminio/mlflow --ignore-existing;
+      exit 0;
+      "
+
   postgres:
     image: postgres:13
     environment:
-      POSTGRES_USER: airflow
-      POSTGRES_PASSWORD: airflow
-      POSTGRES_DB: airflow
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_MULTIPLE_DATABASES: ${POSTGRES_MULTIPLE_DATABASES} 
     volumes:
       - ${PROJ_DIR:-.}/postgres-db-volume:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "airflow"]
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
       interval: 10s
       retries: 5
       start_period: 5s
+    restart: always
+    configs:
+      - source: postgres_init_script
+        target: /docker-entrypoint-initdb.d/init-multiple-databases.sh
+        mode: 0755
+
+  mariadb-columnstore:
+    image: mariadb/columnstore:latest
+    ports:
+      - "3306:3306"
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${MARIADB_DATABASE}
+      MARIADB_USER: ${MARIADB_USER}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+    volumes:
+      - ${PROJ_DIR:-.}/mariadb-data:/var/lib/mysql
+      - ${PROJ_DIR:-.}/mariadb-columnstore:/var/lib/columnstore
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: always
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    ports:
+      - "5000:5000"
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    command: >
+      mlflow server
+      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
+      --default-artifact-root s3://mlflow/
+      --host 0.0.0.0
+      --port 5000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: always
+
+  jupyter:
+    build:
+      context: .
+      dockerfile: Dockerfile.jupyter
+    ports:
+      - "8888:8888"
+    volumes:
+      - ${PROJ_DIR:-.}/jupyter-notebooks:/home/jovyan/work
+    environment:
+      JUPYTER_ENABLE_LAB: "yes"
+      GRANT_SUDO: "yes"
+    command: start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''
+    user: root
     restart: always
 
   redis:
@@ -261,8 +337,8 @@ services:
       <<: *airflow-common-env
       _AIRFLOW_DB_MIGRATE: 'true'
       _AIRFLOW_WWW_USER_CREATE: 'true'
-      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
-      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:-airflow}
       _PIP_ADDITIONAL_REQUIREMENTS: ''
     user: "0:0"
 
@@ -303,31 +379,33 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  jupyter:
-    build:
-      context: .
-      dockerfile: Dockerfile.jupyter
-    ports:
-      - "8888:8888"
-    volumes:
-      - ${PROJ_DIR:-.}/jupyter_notebooks:/home/jovyan/work
-    environment:
-      JUPYTER_ENABLE_LAB: "yes"
-      GRANT_SUDO: "yes"
-    command: start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''
-    user: root
-    restart: always
-
-  # mariadb:
-  #   image: mariadb/columnstore
-  #   container_name: mlops-mariadb
-  #   ports:
-  #     - "3306:3306"
-  #   environment:
-  #     MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
-  #   volumes:
-  #     - ./mariadb_data:/var/lib/mysql
-
 volumes:
   postgres-db-volume:
   minio-data:
+  mariadb-data:
+  mariadb-columnstore:
+
+configs:
+  postgres_init_script:
+    content: |
+      #!/bin/bash
+      set -e
+      set -u
+
+      function create_database() {
+        local database=$$1
+        echo "Creating database '$$database'"
+        psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" <<-EOSQL
+          SELECT 'CREATE DATABASE $$database'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$$database')\gexec
+          GRANT ALL PRIVILEGES ON DATABASE $$database TO $$POSTGRES_USER;
+      EOSQL
+      }
+
+      if [ -n "$${POSTGRES_MULTIPLE_DATABASES:-}" ]; then
+        echo "Creating additional databases: $$POSTGRES_MULTIPLE_DATABASES"
+        for db in $$(echo $$POSTGRES_MULTIPLE_DATABASES | tr ',' ' '); do
+          create_database $$db
+        done
+        echo "Additional databases created"
+      fi

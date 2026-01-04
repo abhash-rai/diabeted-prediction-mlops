@@ -3,9 +3,10 @@
 **/airflow.cfg
 **/*.csv
 dataset/
-mlops/jupyter_notebooks/
+mlops/jupyter-notebooks/
 mlops/logs/
-mlops/mariadb_data/
+mlops/mariadb-columnstore/
+mlops/mariadb-data/
 mlops/minio-data/
 mlops/plugins/
 mlops/postgres-db-volume/

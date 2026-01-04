@@ -1,0 +1,11 @@
+FROM ghcr.io/mlflow/mlflow:latest
+
+USER root
+
+# Copy requirements file
+COPY requirements-mlflow.txt /tmp/requirements-mlflow.txt
+
+# Install dependencies
+RUN pip install --no-cache-dir -r /tmp/requirements-mlflow.txt
+
+USER 1000
