@@ -12,7 +12,7 @@ build:
 
 # 3. Stop: Stops and removes containers
 down:
-	docker compose down --remove-orphans
+	docker compose down -v --remove-orphans
 
 # 4. Logs: Follows the logs of all services
 logs:
@@ -23,7 +23,7 @@ clean:
 	@echo "Press Ctrl+C within 5 seconds to cancel..."
 	@sleep 5
 	@echo "Stopping containers..."
-	docker compose down -v
+	docker compose down -v --remove-orphans
 	@echo "Removing data volumes..."
 	sudo rm -rf jupyter-notebooks logs mariadb-columnstore mariadb-data minio-data plugins postgres-db-volume redis-data
 	@echo "All volumes cleaned!"

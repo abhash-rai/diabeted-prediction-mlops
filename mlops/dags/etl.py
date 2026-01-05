@@ -1,11 +1,13 @@
 import json
 import redis
+import urllib.parse 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from minio import Minio
 from datetime import datetime, timedelta
+from sqlalchemy import create_engine, text, exc 
 
 from airflow import DAG
 from airflow.exceptions import AirflowException
@@ -28,6 +30,29 @@ def get_redis_conn() -> redis.Redis:
     redis_port = 6379
     return redis.Redis(host=redis_address, port=redis_port, decode_responses=False)
 
+def get_mariadb_engine():
+    mariadb_host = "mariadb-columnstore"
+    mariadb_port = 3306
+    mariadb_user = "datawarehouseuser"
+    # This line was causing the NameError because urllib wasn't imported
+    mariadb_password = urllib.parse.quote_plus("Zq2!nL9#mR5*xV")
+    mariadb_database = "datawarehouse"
+
+    connection_string = (
+        f"mysql+pymysql://{mariadb_user}:{mariadb_password}@"
+        f"{mariadb_host}:{mariadb_port}/{mariadb_database}"
+    )
+
+    try:
+        engine = create_engine(
+            connection_string,
+            execution_options={"isolation_level": "AUTOCOMMIT"}
+        )
+        return engine
+    except exc.SQLAlchemyError as e:
+        print(f"ERROR: Could not create SQLAlchemy engine: {e}")
+        raise e
+    
 def extract_data():
     
     minio_client = get_minio_client()
@@ -556,6 +581,238 @@ def great_expectation_post_transformation_validation():
     if not checkpoint_validation_results.success:
         raise AirflowException(f"Great Expectations validation failed for checkpoint '{checkpoint_name}'.\n")
 
+def load_data():
+    
+    def setup_start_schema():
+        demographics_dim_query = """
+            CREATE TABLE IF NOT EXISTS Dim_Demographics (
+                demographic_id INT NOT NULL,
+                age INT,
+                age_category VARCHAR(50),
+                gender VARCHAR(50),
+                ethnicity VARCHAR(50),
+                education_level VARCHAR(50),
+                income_level VARCHAR(50),
+                employment_status VARCHAR(50)
+            ) ENGINE=ColumnStore;
+        """
+        lifestyle_dim_query = """
+            CREATE TABLE IF NOT EXISTS Dim_Lifestyle (
+                lifestyle_id INT NOT NULL,
+                smoking_status VARCHAR(50),
+                alcohol_consumption_per_week INT,
+                physical_activity_minutes_per_week INT,
+                diet_score FLOAT,
+                sleep_hours_per_day FLOAT,
+                screen_time_hours_per_day FLOAT
+            ) ENGINE=ColumnStore;
+        """
+        medical_history_dim_query = """
+            CREATE TABLE IF NOT EXISTS Dim_Medical_History (
+                history_id INT NOT NULL,
+                family_history_diabetes TINYINT,
+                hypertension_history TINYINT,
+                cardiovascular_history TINYINT
+            ) ENGINE=ColumnStore;
+        """
+        clinical_measures_fact_query = """
+            CREATE TABLE IF NOT EXISTS Fact_Clinical_Measures (
+                fact_id INT NOT NULL,
+                
+                -- Foreign Keys (Logical Links)
+                demographic_id INT,
+                lifestyle_id INT,
+                history_id INT,
+                
+                -- Physical Measurements
+                heart_rate INT,
+                bmi FLOAT,
+                bmi_category VARCHAR(50),
+                waist_to_hip_ratio FLOAT,
+                systolic_bp INT,
+                diastolic_bp INT,
+                bp_category VARCHAR(50),
+                
+                -- Lab Results
+                cholesterol_total FLOAT,
+                hdl_cholesterol FLOAT,
+                ldl_cholesterol FLOAT,
+                triglycerides FLOAT,
+                glucose_fasting FLOAT,
+                glucose_postprandial FLOAT,
+                insulin_level FLOAT,
+                hba1c FLOAT,
+                
+                -- Analysis & Outcomes
+                flag_undiagnosed_diabetes TINYINT,
+                has_metabolic_syndrome TINYINT,
+                diabetes_risk_score FLOAT,
+                diagnosed_diabetes TINYINT,
+                diabetes_stage VARCHAR(50)
+            ) ENGINE=ColumnStore;
+        """
+        engine = get_mariadb_engine()
+
+        try:
+            with engine.begin() as conn:
+                queries = [
+                    demographics_dim_query, 
+                    lifestyle_dim_query, 
+                    medical_history_dim_query, 
+                    clinical_measures_fact_query
+                ]
+                
+                for query in queries:
+                    print(f'Executing query into MariaDB ColumnStore:\n{query}')
+                    conn.execute(text(query))
+            
+            print("Star schema tables checked/created.")
+
+        except exc.SQLAlchemyError as e:
+            print(f"Error creating schema: {e}")
+            raise
+    
+    setup_start_schema()
+    return
+    
+    demo_cols = ['age', 'age_category', 'gender', 'ethnicity', 'education_level', 'income_level', 'employment_status']
+    life_cols = ['smoking_status', 'alcohol_consumption_per_week', 'physical_activity_minutes_per_week', 'diet_score', 'sleep_hours_per_day', 'screen_time_hours_per_day']
+    hist_cols = ['family_history_diabetes', 'hypertension_history', 'cardiovascular_history']
+
+    conn = get_mariadb_connection()
+    cursor = conn.cursor()
+    try:
+        # ==========================================================
+        # HANDLE DEMOGRAPHICS
+        # ==========================================================
+        print("Mapping Demographics...")
+        
+        existing_map = {}
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT * FROM Dim_Demographics")
+            for row in cursor.fetchall():
+                key = tuple(row[col] for col in demo_cols) 
+                existing_map[key] = row['demographic_id']
+
+        incoming_data = df[demo_cols].to_records(index=False).tolist()
+        new_rows = set()
+        for row in incoming_data:
+            if tuple(row) not in existing_map:
+                new_rows.add(tuple(row))
+
+        if new_rows:
+            print(f"Found {len(new_rows)} new Demographic profiles. Inserting...")
+            sql = f"INSERT INTO Dim_Demographics ({', '.join(demo_cols)}) VALUES ({', '.join(['%s']*len(demo_cols))})"
+            with conn.cursor() as cursor:
+                cursor.executemany(sql, list(new_rows))
+            conn.commit()
+            
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT * FROM Dim_Demographics")
+                for row in cursor.fetchall():
+                    key = tuple(row[col] for col in demo_cols)
+                    existing_map[key] = row['demographic_id']
+
+        df['demographic_id'] = df[demo_cols].apply(tuple, axis=1).map(existing_map)
+
+
+        # ==========================================================
+        # HANDLE LIFESTYLE 
+        # ==========================================================
+        print("Mapping Lifestyle...")
+        
+        existing_map = {}
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT * FROM Dim_Lifestyle")
+            for row in cursor.fetchall():
+                key = tuple(row[col] for col in life_cols)
+                existing_map[key] = row['lifestyle_id']
+
+        incoming_data = df[life_cols].to_records(index=False).tolist()
+        new_rows = set()
+        for row in incoming_data:
+            if tuple(row) not in existing_map:
+                new_rows.add(tuple(row))
+
+        if new_rows:
+            sql = f"INSERT INTO Dim_Lifestyle ({', '.join(life_cols)}) VALUES ({', '.join(['%s']*len(life_cols))})"
+            with conn.cursor() as cursor:
+                cursor.executemany(sql, list(new_rows))
+            conn.commit()
+            
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT * FROM Dim_Lifestyle")
+                for row in cursor.fetchall():
+                    key = tuple(row[col] for col in life_cols)
+                    existing_map[key] = row['lifestyle_id']
+
+        df['lifestyle_id'] = df[life_cols].apply(tuple, axis=1).map(existing_map)
+
+
+        # ==========================================================
+        # HANDLE MEDICAL HISTORY 
+        # ==========================================================
+        print("Mapping Medical History...")
+        existing_map = {}
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT * FROM Dim_Medical_History")
+            for row in cursor.fetchall():
+                key = tuple(row[col] for col in hist_cols)
+                existing_map[key] = row['history_id']
+
+        incoming_data = df[hist_cols].to_records(index=False).tolist()
+        new_rows = set()
+        for row in incoming_data:
+            if tuple(row) not in existing_map:
+                new_rows.add(tuple(row))
+
+        if new_rows:
+            sql = f"INSERT INTO Dim_Medical_History ({', '.join(hist_cols)}) VALUES ({', '.join(['%s']*len(hist_cols))})"
+            with conn.cursor() as cursor:
+                cursor.executemany(sql, list(new_rows))
+            conn.commit()
+            
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT * FROM Dim_Medical_History")
+                for row in cursor.fetchall():
+                    key = tuple(row[col] for col in hist_cols)
+                    existing_map[key] = row['history_id']
+
+        df['history_id'] = df[hist_cols].apply(tuple, axis=1).map(existing_map)
+
+
+        # ==========================================================
+        # LOAD FACT TABLE
+        # ==========================================================
+        print("Loading Fact Table...")
+        
+        fact_cols_to_insert = [
+            'demographic_id', 'lifestyle_id', 'history_id', # The IDs just found
+            'bmi', 'bmi_category', 'waist_to_hip_ratio', 
+            'systolic_bp', 'diastolic_bp', 'bp_category',
+            'heart_rate', 'cholesterol_total', 'hdl_cholesterol', 'ldl_cholesterol', 'triglycerides', 
+            'glucose_fasting', 'glucose_postprandial', 'insulin_level', 'hba1c',
+            'flag_undiagnosed_diabetes', 'has_metabolic_syndrome', 
+            'diabetes_risk_score', 'diagnosed_diabetes', 'diabetes_stage'
+        ]
+
+        placeholders = ', '.join(['%s'] * len(fact_cols_to_insert))
+        sql = f"INSERT INTO Fact_Clinical_Measures ({', '.join(fact_cols_to_insert)}) VALUES ({placeholders})"
+
+        data_values = df[fact_cols_to_insert].where(pd.notnull(df), None).values.tolist()
+
+        with conn.cursor() as cursor:
+            cursor.executemany(sql, data_values)
+        
+        conn.commit()
+        print("Success! Data Loaded.")
+
+    except Exception as e:
+        print(f"Error: {e}")
+        conn.rollback()
+    finally:
+        conn.close()
+        
 default_args = {
     "owner": "Abhash Rai",
     "retries": 0,
@@ -572,24 +829,30 @@ with DAG(
     catchup=False,
 ) as dag:
     
-    task_extract = PythonOperator(
-        task_id='extraction',
-        python_callable=extract_data,
-    )
+    # task_extract = PythonOperator(
+    #     task_id='extraction',
+    #     python_callable=extract_data,
+    # )
 
-    task_post_extraction_gx = PythonOperator(
-        task_id='great_expectation_post_extraction_validation',
-        python_callable=great_expectation_post_extraction_validation,
-    )
+    # task_post_extraction_gx = PythonOperator(
+    #     task_id='great_expectation_post_extraction_validation',
+    #     python_callable=great_expectation_post_extraction_validation,
+    # )
 
-    task_transformation = PythonOperator(
-        task_id='transformation',
-        python_callable=transform_data,
-    )
+    # task_transformation = PythonOperator(
+    #     task_id='transformation',
+    #     python_callable=transform_data,
+    # )
 
-    task_post_transformation_gx = PythonOperator(
-        task_id='great_expectation_post_transformation_validation',
-        python_callable=great_expectation_post_transformation_validation,
-    )
+    # task_post_transformation_gx = PythonOperator(
+    #     task_id='great_expectation_post_transformation_validation',
+    #     python_callable=great_expectation_post_transformation_validation,
+    # )
     
-    task_extract >> task_post_extraction_gx >> task_transformation >> task_post_transformation_gx
+    task_load = PythonOperator(
+        task_id='loading',
+        python_callable=load_data,
+    )
+
+    # task_extract >> task_post_extraction_gx >> task_transformation >> task_post_transformation_gx
+    task_load

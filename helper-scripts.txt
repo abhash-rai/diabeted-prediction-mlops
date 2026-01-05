@@ -1,10 +1,35 @@
 
-Running dags in docker env:
+# Running dags in docker env:
 docker exec mlops-airflow-scheduler python /opt/airflow/dags/etl.py
 
 
-Redis keys check:
+# Redis keys check:
 docker compose exec redis redis-cli
 KEYS *
 
-docker compose down --remove-orphans
+# working with mariadb
+docker exec -it mlops-mariadb-columnstore-1 mariadb -u root -p
+SHOW DATABASES;
+SELECT User, Host FROM mysql.user;
+
+docker exec -it mlops-mariadb-columnstore-1 mariadb -u root -padmin -e "SHOW DATABASES;"
+
+docker exec -it mlops-mariadb-columnstore-1 mariadb -u root -padmin -e "SELECT User, Host FROM mysql.user;"
+
+
+
+# get into maraiadb
+docker exec -it mlops-mariadb-columnstore-1 bash
+mariadb -u root --password=admin 
+SHOW databases;
+CREATE DATABASE IF NOT EXISTS dbexample1;
+SHOW databases;
+USE dbexample1;
+CREATE TABLE test_table (
+    id INT NOT NULL,
+    name VARCHAR(50),
+    created_at DATETIME
+) ENGINE=ColumnStore;
+SHOW TABLES;
+INSERT INTO test_table (id, name, created_at) VALUES (1, 'Alice', NOW());
+SELECT * FROM test_table;

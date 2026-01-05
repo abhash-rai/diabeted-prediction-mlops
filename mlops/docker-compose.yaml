@@ -38,6 +38,90 @@ x-airflow-common:
 
 services:
 
+  mariadb-columnstore:
+    image: mariadb/columnstore
+    container_name: mcs1
+    hostname: mcs1
+    # REQUIRED: ColumnStore needs shared memory (2GB+ recommended)
+    shm_size: '2gb'
+    ports:
+      - "3306:3306"
+      - "8640:8640"
+    environment:
+      # We still set these, but we will connect as 'admin' for setup
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_ROOT_HOST: '%'
+      PM1: mcs1
+      CLUSTER: 'false'
+    volumes:
+      - ${PROJ_DIR:-.}/mariadb-data:/var/lib/mysql
+      - ${PROJ_DIR:-.}/mariadb-columnstore:/var/lib/columnstore
+    restart: always
+    # Basic TCP check to see if port is open before init tries anything
+    healthcheck:
+      test: ["CMD-SHELL", "cat < /dev/null > /dev/tcp/127.0.0.1/3306 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mariadb-init:
+    image: docker:cli
+    container_name: mcs1-init
+    user: root
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      MARIADB_DATABASE: ${MARIADB_DATABASE}
+      MARIADB_USER: ${MARIADB_USER}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+    depends_on:
+      mariadb-columnstore:
+        condition: service_started
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        
+        # 1. Wait for mcs1 container to be running
+        echo "Waiting for mcs1 container to start..."
+        until docker top mcs1 > /dev/null 2>&1; do sleep 2; done
+
+        # 2. PROVISIONING
+        echo "Checking Provisioning status..."
+        if docker exec mcs1 test -f /var/lib/columnstore/local/module; then
+           echo "ColumnStore is already provisioned."
+        else
+           echo "Provisioning ColumnStore (mcs1)..."
+           # Run provision. If it fails validation, we don't exit, we keep going
+           # because sometimes it's just a timeout on the first run.
+           docker exec mcs1 provision mcs1 || echo "Provisioning warning (check logs)"
+           
+           echo "Provisioning command finished. Waiting 10s for cluster restart..."
+           sleep 10
+        fi
+
+        # 3. DATABASE CREATION (Via Docker Exec - 100% Reliable)
+        # We use 'docker exec' to run the SQL locally inside mcs1 as root.
+        # This bypasses the TCP 'unauthenticated' network errors.
+        
+        echo "Creating application database and user via local socket..."
+        
+        docker exec -i mcs1 mariadb -u root <<EOSQL
+            -- Create the Database
+            CREATE DATABASE IF NOT EXISTS ${MARIADB_DATABASE};
+
+            -- Create the User (Standard MariaDB Auth)
+            CREATE USER IF NOT EXISTS '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
+            
+            -- Grant Permissions
+            GRANT ALL PRIVILEGES ON ${MARIADB_DATABASE}.* TO '${MARIADB_USER}'@'%';
+            
+            FLUSH PRIVILEGES;
+        EOSQL
+        
+        echo "Initialization for user '${MARIADB_USER}' completed successfully."
+  
   minio:
     image: minio/minio:latest
     ports:
@@ -68,6 +152,21 @@ services:
       exit 0;
       "
 
+  jupyter:
+    build:
+      context: .
+      dockerfile: Dockerfile.jupyter
+    ports:
+      - "8888:8888"
+    volumes:
+      - ${PROJ_DIR:-.}/jupyter-notebooks:/home/jovyan/work
+    environment:
+      JUPYTER_ENABLE_LAB: "yes"
+      GRANT_SUDO: "yes"
+    command: start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''
+    user: root
+    restart: always
+
   postgres:
     image: postgres:13
     environment:
@@ -87,26 +186,6 @@ services:
       - source: postgres_init_script
         target: /docker-entrypoint-initdb.d/init-multiple-databases.sh
         mode: 0755
-
-  mariadb-columnstore:
-    image: mariadb/columnstore:latest
-    ports:
-      - "3306:3306"
-    environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
-      MARIADB_DATABASE: ${MARIADB_DATABASE}
-      MARIADB_USER: ${MARIADB_USER}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
-    volumes:
-      - ${PROJ_DIR:-.}/mariadb-data:/var/lib/mysql
-      - ${PROJ_DIR:-.}/mariadb-columnstore:/var/lib/columnstore
-    healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    restart: always
 
   mlflow:
     build:
@@ -130,21 +209,6 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-    restart: always
-
-  jupyter:
-    build:
-      context: .
-      dockerfile: Dockerfile.jupyter
-    ports:
-      - "8888:8888"
-    volumes:
-      - ${PROJ_DIR:-.}/jupyter-notebooks:/home/jovyan/work
-    environment:
-      JUPYTER_ENABLE_LAB: "yes"
-      GRANT_SUDO: "yes"
-    command: start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''
-    user: root
     restart: always
 
   redis:
@@ -380,12 +444,14 @@ services:
         condition: service_completed_successfully
 
 volumes:
+
   postgres-db-volume:
   minio-data:
   mariadb-data:
   mariadb-columnstore:
 
 configs:
+
   postgres_init_script:
     content: |
       #!/bin/bash
@@ -409,3 +475,4 @@ configs:
         done
         echo "Additional databases created"
       fi
+  
