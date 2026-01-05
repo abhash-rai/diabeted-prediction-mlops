@@ -1,6 +1,7 @@
 import json
 import redis
 import urllib.parse 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -673,145 +674,214 @@ def load_data():
             raise
     
     setup_start_schema()
-    return
     
+    redis_conn = get_redis_conn()
+    try:
+        redis_retrieved_diatetes_data = redis_conn.get(redis_transformed_data_key_name) 
+        buffer_reader = pa.BufferReader(redis_retrieved_diatetes_data) 
+        retrieved_table = pq.read_table(buffer_reader) 
+        df = retrieved_table.to_pandas()
+    finally:
+        redis_conn.close()
+
     demo_cols = ['age', 'age_category', 'gender', 'ethnicity', 'education_level', 'income_level', 'employment_status']
     life_cols = ['smoking_status', 'alcohol_consumption_per_week', 'physical_activity_minutes_per_week', 'diet_score', 'sleep_hours_per_day', 'screen_time_hours_per_day']
     hist_cols = ['family_history_diabetes', 'hypertension_history', 'cardiovascular_history']
 
-    conn = get_mariadb_connection()
-    cursor = conn.cursor()
-    try:
-        # ==========================================================
-        # HANDLE DEMOGRAPHICS
-        # ==========================================================
-        print("Mapping Demographics...")
+    engine = get_mariadb_engine()
+
+    with engine.connect() as conn:
+        trans = conn.begin()
         
-        existing_map = {}
-        with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM Dim_Demographics")
-            for row in cursor.fetchall():
+        try:
+            # ==========================================================
+            # 1. HANDLE DEMOGRAPHICS
+            # ==========================================================
+            print(f"\n[Demographics] Processing...")
+            
+            existing_map = {}
+            result = conn.execute(text("SELECT * FROM Dim_Demographics"))
+            for row in result.mappings():
                 key = tuple(row[col] for col in demo_cols) 
                 existing_map[key] = row['demographic_id']
-
-        incoming_data = df[demo_cols].to_records(index=False).tolist()
-        new_rows = set()
-        for row in incoming_data:
-            if tuple(row) not in existing_map:
-                new_rows.add(tuple(row))
-
-        if new_rows:
-            print(f"Found {len(new_rows)} new Demographic profiles. Inserting...")
-            sql = f"INSERT INTO Dim_Demographics ({', '.join(demo_cols)}) VALUES ({', '.join(['%s']*len(demo_cols))})"
-            with conn.cursor() as cursor:
-                cursor.executemany(sql, list(new_rows))
-            conn.commit()
             
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT * FROM Dim_Demographics")
-                for row in cursor.fetchall():
-                    key = tuple(row[col] for col in demo_cols)
-                    existing_map[key] = row['demographic_id']
+            print(f"[Demographics] Existing records: {len(existing_map)}")
 
-        df['demographic_id'] = df[demo_cols].apply(tuple, axis=1).map(existing_map)
+            max_id_res = conn.execute(text("SELECT MAX(demographic_id) FROM Dim_Demographics")).scalar()
+            next_id = (max_id_res if max_id_res is not None else 0) + 1
+
+            incoming_data_dicts = df[demo_cols].to_dict('records')
+            new_rows = []
+            seen_in_batch = set()
+
+            for row_dict in incoming_data_dicts:
+                key = tuple(row_dict[c] for c in demo_cols)
+                if key not in existing_map and key not in seen_in_batch:
+                    row_dict['demographic_id'] = next_id 
+                    new_rows.append(row_dict)
+                    existing_map[key] = next_id
+                    seen_in_batch.add(key)
+                    next_id += 1
+
+            # Bulk Insert
+            if new_rows:
+                print(f"[Demographics] Inserting {len(new_rows)} new profiles...")
+                insert_cols = ['demographic_id'] + demo_cols
+                cols_str = ', '.join(insert_cols)
+                params_str = ', '.join([f':{c}' for c in insert_cols])
+                
+                conn.execute(
+                    text(f"INSERT INTO Dim_Demographics ({cols_str}) VALUES ({params_str})"),
+                    new_rows
+                )
+            else:
+                print("[Demographics] No new profiles found.")
+
+            df['demographic_id'] = df[demo_cols].apply(tuple, axis=1).map(existing_map)
 
 
-        # ==========================================================
-        # HANDLE LIFESTYLE 
-        # ==========================================================
-        print("Mapping Lifestyle...")
-        
-        existing_map = {}
-        with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM Dim_Lifestyle")
-            for row in cursor.fetchall():
+            # ==========================================================
+            # 2. HANDLE LIFESTYLE 
+            # ==========================================================
+            print(f"\n[Lifestyle] Processing...")
+            
+            existing_map = {}
+            result = conn.execute(text("SELECT * FROM Dim_Lifestyle"))
+            for row in result.mappings():
                 key = tuple(row[col] for col in life_cols)
                 existing_map[key] = row['lifestyle_id']
+                
+            print(f"[Lifestyle] Existing records: {len(existing_map)}")
 
-        incoming_data = df[life_cols].to_records(index=False).tolist()
-        new_rows = set()
-        for row in incoming_data:
-            if tuple(row) not in existing_map:
-                new_rows.add(tuple(row))
+            max_id_res = conn.execute(text("SELECT MAX(lifestyle_id) FROM Dim_Lifestyle")).scalar()
+            next_id = (max_id_res if max_id_res is not None else 0) + 1
 
-        if new_rows:
-            sql = f"INSERT INTO Dim_Lifestyle ({', '.join(life_cols)}) VALUES ({', '.join(['%s']*len(life_cols))})"
-            with conn.cursor() as cursor:
-                cursor.executemany(sql, list(new_rows))
-            conn.commit()
+            incoming_data_dicts = df[life_cols].to_dict('records')
+            new_rows = []
+            seen_in_batch = set()
+
+            for row_dict in incoming_data_dicts:
+                key = tuple(row_dict[c] for c in life_cols)
+                if key not in existing_map and key not in seen_in_batch:
+                    row_dict['lifestyle_id'] = next_id
+                    new_rows.append(row_dict)
+                    existing_map[key] = next_id
+                    seen_in_batch.add(key)
+                    next_id += 1
+
+            if new_rows:
+                print(f"[Lifestyle] Inserting {len(new_rows)} new records...")
+                insert_cols = ['lifestyle_id'] + life_cols
+                cols_str = ', '.join(insert_cols)
+                params_str = ', '.join([f':{c}' for c in insert_cols])
+                
+                conn.execute(
+                    text(f"INSERT INTO Dim_Lifestyle ({cols_str}) VALUES ({params_str})"),
+                    new_rows
+                )
+            else:
+                print("[Lifestyle] No new records found.")
+
+            df['lifestyle_id'] = df[life_cols].apply(tuple, axis=1).map(existing_map)
+
+
+            # ==========================================================
+            # 3. HANDLE MEDICAL HISTORY 
+            # ==========================================================
+            print(f"\n[Medical History] Processing...")
             
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT * FROM Dim_Lifestyle")
-                for row in cursor.fetchall():
-                    key = tuple(row[col] for col in life_cols)
-                    existing_map[key] = row['lifestyle_id']
-
-        df['lifestyle_id'] = df[life_cols].apply(tuple, axis=1).map(existing_map)
-
-
-        # ==========================================================
-        # HANDLE MEDICAL HISTORY 
-        # ==========================================================
-        print("Mapping Medical History...")
-        existing_map = {}
-        with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM Dim_Medical_History")
-            for row in cursor.fetchall():
+            existing_map = {}
+            result = conn.execute(text("SELECT * FROM Dim_Medical_History"))
+            for row in result.mappings():
                 key = tuple(row[col] for col in hist_cols)
                 existing_map[key] = row['history_id']
 
-        incoming_data = df[hist_cols].to_records(index=False).tolist()
-        new_rows = set()
-        for row in incoming_data:
-            if tuple(row) not in existing_map:
-                new_rows.add(tuple(row))
+            print(f"[Medical History] Existing records: {len(existing_map)}")
 
-        if new_rows:
-            sql = f"INSERT INTO Dim_Medical_History ({', '.join(hist_cols)}) VALUES ({', '.join(['%s']*len(hist_cols))})"
-            with conn.cursor() as cursor:
-                cursor.executemany(sql, list(new_rows))
-            conn.commit()
+            max_id_res = conn.execute(text("SELECT MAX(history_id) FROM Dim_Medical_History")).scalar()
+            next_id = (max_id_res if max_id_res is not None else 0) + 1
+
+            incoming_data_dicts = df[hist_cols].to_dict('records')
+            new_rows = []
+            seen_in_batch = set()
+
+            for row_dict in incoming_data_dicts:
+                key = tuple(row_dict[c] for c in hist_cols)
+                if key not in existing_map and key not in seen_in_batch:
+                    row_dict['history_id'] = next_id
+                    new_rows.append(row_dict)
+                    existing_map[key] = next_id
+                    seen_in_batch.add(key)
+                    next_id += 1
+
+            if new_rows:
+                print(f"[Medical History] Inserting {len(new_rows)} new records...")
+                insert_cols = ['history_id'] + hist_cols
+                cols_str = ', '.join(insert_cols)
+                params_str = ', '.join([f':{c}' for c in insert_cols])
+                
+                conn.execute(
+                    text(f"INSERT INTO Dim_Medical_History ({cols_str}) VALUES ({params_str})"),
+                    new_rows
+                )
+            else:
+                print("[Medical History] No new records found.")
+
+            df['history_id'] = df[hist_cols].apply(tuple, axis=1).map(existing_map)
+
+
+            # ==========================================================
+            # 4. LOAD FACT TABLE
+            # ==========================================================
+            print(f"\n[Fact Table] Processing Clinical Measures...")
             
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT * FROM Dim_Medical_History")
-                for row in cursor.fetchall():
-                    key = tuple(row[col] for col in hist_cols)
-                    existing_map[key] = row['history_id']
+            if not df.empty:
+                num_rows = len(df)
+                
+                max_id_res = conn.execute(text("SELECT MAX(fact_id) FROM Fact_Clinical_Measures")).scalar()
+                current_max_id = max_id_res if max_id_res is not None else 0
+                next_fact_id = current_max_id + 1
+                
+                print(f"[Fact Table] Current Max ID: {current_max_id}. Preparing {num_rows} rows...")
 
-        df['history_id'] = df[hist_cols].apply(tuple, axis=1).map(existing_map)
+                # Assign IDs to DataFrame directly (Vectorized is faster/cleaner)
+                # Create a range of IDs: [next, next+1, ..., next+n-1]
+                new_ids = np.arange(next_fact_id, next_fact_id + num_rows)
+                df['fact_id'] = new_ids
 
+                fact_cols_no_id = [
+                    'demographic_id', 'lifestyle_id', 'history_id', 
+                    'bmi', 'bmi_category', 'waist_to_hip_ratio', 
+                    'systolic_bp', 'diastolic_bp', 'bp_category',
+                    'heart_rate', 'cholesterol_total', 'hdl_cholesterol', 'ldl_cholesterol', 'triglycerides', 
+                    'glucose_fasting', 'glucose_postprandial', 'insulin_level', 'hba1c',
+                    'flag_undiagnosed_diabetes', 'has_metabolic_syndrome', 
+                    'diabetes_risk_score', 'diagnosed_diabetes', 'diabetes_stage'
+                ]
+                
+                all_cols = ['fact_id'] + fact_cols_no_id
+                data_values = df[all_cols].where(pd.notnull(df), None).to_dict('records')
 
-        # ==========================================================
-        # LOAD FACT TABLE
-        # ==========================================================
-        print("Loading Fact Table...")
-        
-        fact_cols_to_insert = [
-            'demographic_id', 'lifestyle_id', 'history_id', # The IDs just found
-            'bmi', 'bmi_category', 'waist_to_hip_ratio', 
-            'systolic_bp', 'diastolic_bp', 'bp_category',
-            'heart_rate', 'cholesterol_total', 'hdl_cholesterol', 'ldl_cholesterol', 'triglycerides', 
-            'glucose_fasting', 'glucose_postprandial', 'insulin_level', 'hba1c',
-            'flag_undiagnosed_diabetes', 'has_metabolic_syndrome', 
-            'diabetes_risk_score', 'diagnosed_diabetes', 'diabetes_stage'
-        ]
+                cols_str = ', '.join(all_cols)
+                params_str = ', '.join([f':{c}' for c in all_cols])
+                
+                sql = text(f"INSERT INTO Fact_Clinical_Measures ({cols_str}) VALUES ({params_str})")
+                
+                conn.execute(sql, data_values)
+                print(f"[Fact Table] Successfully inserted {num_rows} rows. New Max ID: {new_ids[-1]}")
 
-        placeholders = ', '.join(['%s'] * len(fact_cols_to_insert))
-        sql = f"INSERT INTO Fact_Clinical_Measures ({', '.join(fact_cols_to_insert)}) VALUES ({placeholders})"
+            else:
+                print("[Fact Table] DataFrame is empty. Skipping insert.")
 
-        data_values = df[fact_cols_to_insert].where(pd.notnull(df), None).values.tolist()
+            # Commit Transaction
+            trans.commit()
+            print("\nSuccess! Data Load Complete.")
 
-        with conn.cursor() as cursor:
-            cursor.executemany(sql, data_values)
-        
-        conn.commit()
-        print("Success! Data Loaded.")
-
-    except Exception as e:
-        print(f"Error: {e}")
-        conn.rollback()
-    finally:
-        conn.close()
+        except Exception as e:
+            print(f"\n!!! ERROR: {e} !!!")
+            print("Rolling back transaction...")
+            trans.rollback()
+            raise e
         
 default_args = {
     "owner": "Abhash Rai",
@@ -829,30 +899,29 @@ with DAG(
     catchup=False,
 ) as dag:
     
-    # task_extract = PythonOperator(
-    #     task_id='extraction',
-    #     python_callable=extract_data,
-    # )
+    task_extract = PythonOperator(
+        task_id='extraction',
+        python_callable=extract_data,
+    )
 
-    # task_post_extraction_gx = PythonOperator(
-    #     task_id='great_expectation_post_extraction_validation',
-    #     python_callable=great_expectation_post_extraction_validation,
-    # )
+    task_post_extraction_gx = PythonOperator(
+        task_id='great_expectation_post_extraction_validation',
+        python_callable=great_expectation_post_extraction_validation,
+    )
 
-    # task_transformation = PythonOperator(
-    #     task_id='transformation',
-    #     python_callable=transform_data,
-    # )
+    task_transformation = PythonOperator(
+        task_id='transformation',
+        python_callable=transform_data,
+    )
 
-    # task_post_transformation_gx = PythonOperator(
-    #     task_id='great_expectation_post_transformation_validation',
-    #     python_callable=great_expectation_post_transformation_validation,
-    # )
+    task_post_transformation_gx = PythonOperator(
+        task_id='great_expectation_post_transformation_validation',
+        python_callable=great_expectation_post_transformation_validation,
+    )
     
     task_load = PythonOperator(
         task_id='loading',
         python_callable=load_data,
     )
 
-    # task_extract >> task_post_extraction_gx >> task_transformation >> task_post_transformation_gx
-    task_load
+    task_extract >> task_post_extraction_gx >> task_transformation >> task_post_transformation_gx >> task_load
