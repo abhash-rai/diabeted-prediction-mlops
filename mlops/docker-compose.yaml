@@ -59,7 +59,8 @@ services:
     restart: always
     # Basic TCP check to see if port is open before init tries anything
     healthcheck:
-      test: ["CMD-SHELL", "cat < /dev/null > /dev/tcp/127.0.0.1/3306 || exit 1"]
+      # test: ["CMD-SHELL", "cat < /dev/null > /dev/tcp/127.0.0.1/3306 || exit 1"]
+      test: ["CMD", "mariadb-admin", "ping", "-u", "root"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -76,18 +77,18 @@ services:
       MARIADB_PASSWORD: ${MARIADB_PASSWORD}
     depends_on:
       mariadb-columnstore:
-        condition: service_started
+        condition: service_healthy 
     entrypoint:
       - /bin/sh
       - -c
       - |
         set -e
         
-        # 1. Wait for mcs1 container to be running
+        # Wait for mcs1 container to be running
         echo "Waiting for mcs1 container to start..."
         until docker top mcs1 > /dev/null 2>&1; do sleep 2; done
 
-        # 2. PROVISIONING
+        # PROVISIONING
         echo "Checking Provisioning status..."
         if docker exec mcs1 test -f /var/lib/columnstore/local/module; then
            echo "ColumnStore is already provisioned."
@@ -101,10 +102,17 @@ services:
            sleep 10
         fi
 
-        # 3. DATABASE CREATION (Via Docker Exec - 100% Reliable)
+        # WAIT FOR DATABASE READINESS 
+        echo "Waiting for MariaDB service to accept connections..."
+        until docker exec mcs1 mariadb-admin ping -u root --silent; do
+            echo "Database is still starting up... (waiting 5s)"
+            sleep 5
+        done
+
+        # DATABASE CREATION (Via Docker Exec - 100% Reliable)
         # We use 'docker exec' to run the SQL locally inside mcs1 as root.
         # This bypasses the TCP 'unauthenticated' network errors.
-        
+
         echo "Creating application database and user via local socket..."
         
         docker exec -i mcs1 mariadb -u root <<EOSQL

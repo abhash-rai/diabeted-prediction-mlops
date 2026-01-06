@@ -12,15 +12,15 @@ docker exec -it mlops-mariadb-columnstore-1 mariadb -u root -p
 SHOW DATABASES;
 SELECT User, Host FROM mysql.user;
 
-docker exec -it mlops-mariadb-columnstore-1 mariadb -u root -padmin -e "SHOW DATABASES;"
+docker exec -it mcs1 mariadb -u root -padmin -e "SHOW DATABASES;"
 
-docker exec -it mlops-mariadb-columnstore-1 mariadb -u root -padmin -e "SELECT User, Host FROM mysql.user;"
+docker exec -it mcs1 mariadb -u root -padmin -e "SELECT User, Host FROM mysql.user;"
 
 
 
 # get into maraiadb
-docker exec -it mlops-mariadb-columnstore-1 bash
-mariadb -u root --password=admin 
+docker exec -it mcs1 bash
+mariadb -u root --password=admin OR mariadb -u datawarehouseuser --password='Zq2!nL9#mR5*xV'
 SHOW databases;
 CREATE DATABASE IF NOT EXISTS dbexample1;
 SHOW databases;
