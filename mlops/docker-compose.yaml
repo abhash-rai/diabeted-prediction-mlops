@@ -314,6 +314,41 @@ services:
       start_period: 30s
     restart: always
 
+  fastapi-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.fastapi
+    ports:
+      - "8000:8000"
+    environment:
+      # --- Connection Configs ---
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      
+      # --- MinIO / S3 Configs (CRITICAL FOR LOADING MODEL) ---
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_DEFAULT_REGION: us-east-1
+      
+      # --- Anti-Hang Fixes ---
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_S3_ADDRESSING_STYLE: "path"
+      MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR: "False"
+    volumes:
+      # Mount code for live reloading during development
+      - ${PROJ_DIR:-.}/api:/app/api
+    depends_on:
+      mlflow:
+        condition: service_started
+      minio:
+        condition: service_healthy
+    restart: always
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      
   airflow-apiserver:
     <<: *airflow-common
     command: api-server

@@ -1,9 +1,9 @@
 great-expectations==1.10.0
 minio==7.2.20
 boto3==1.42.24
+redis==7.1.0
 pandas==2.3.3
 pyarrow==22.0.0
-redis==7.1.0
 PyMySQL==1.1.2
 SQLAlchemy==1.4.52
 psycopg2-binary==2.9.11

@@ -1,13 +1,12 @@
 # 1. Standard Start: Starts containers (uses cached images if available)
 up:
 	@echo "Starting MLOps Platform with User ID: $(shell id -u)"
-	@mkdir -p ./jupyter-notebooks ./dags ./logs ./plugins
 	HOST_UID=$(shell id -u) docker compose up -d
 
 # 2. Rebuild & Start: Forces a rebuild of images (use when you change Dockerfiles or requirements)
 build:
 	@echo "Rebuilding and Starting MLOps Platform with User ID: $(shell id -u)"
-	@mkdir -p ./jupyter-notebooks ./dags ./logs ./plugins
+	@mkdir -p ./api ./jupyter-notebooks ./dags ./logs ./plugins
 	cp ./scripts/diabetes_pipeline.py ./dags/
 	cp ./scripts/Ad_Hoc_Analysis_Raw_Querying.ipynb ./jupyter-notebooks/
 	cp ./scripts/Exploratory_Data_Analysis.ipynb ./jupyter-notebooks/

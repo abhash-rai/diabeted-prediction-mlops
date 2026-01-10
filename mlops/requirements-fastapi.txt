@@ -1,0 +1,15 @@
+fastapi==0.117.1
+uvicorn==0.40.0
+pydantic==2.12.5
+pandas==2.3.3
+minio==7.2.20
+boto3==1.42.24
+redis==7.1.0
+pandas==2.3.3
+pyarrow==22.0.0
+PyMySQL==1.1.2
+SQLAlchemy==1.4.52
+psycopg2-binary==2.9.11
+mlflow==3.8.1
+scikit-learn==1.7.2
+xgboost==3.1.2

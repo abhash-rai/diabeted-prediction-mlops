@@ -5,8 +5,9 @@ pyarrow==22.0.0
 redis==7.1.0
 matplotlib==3.10.8
 seaborn==0.13.2
-scikit-learn==1.7.2
 PyMySQL==1.1.2
 SQLAlchemy==1.4.52
 psycopg2-binary==2.9.11
 mlflow==3.8.1
+scikit-learn==1.7.2
+xgboost==3.1.2
