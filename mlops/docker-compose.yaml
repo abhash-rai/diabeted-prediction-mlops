@@ -38,98 +38,6 @@ x-airflow-common:
 
 services:
 
-  mariadb-columnstore:
-    image: mariadb/columnstore
-    container_name: mcs1
-    hostname: mcs1
-    # REQUIRED: ColumnStore needs shared memory (2GB+ recommended)
-    shm_size: '2gb'
-    ports:
-      - "3306:3306"
-      - "8640:8640"
-    environment:
-      # We still set these, but we will connect as 'admin' for setup
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
-      MARIADB_ROOT_HOST: '%'
-      PM1: mcs1
-      CLUSTER: 'false'
-    volumes:
-      - ${PROJ_DIR:-.}/mariadb-data:/var/lib/mysql
-      - ${PROJ_DIR:-.}/mariadb-columnstore:/var/lib/columnstore
-    restart: always
-    # Basic TCP check to see if port is open before init tries anything
-    healthcheck:
-      # test: ["CMD-SHELL", "cat < /dev/null > /dev/tcp/127.0.0.1/3306 || exit 1"]
-      test: ["CMD", "mariadb-admin", "ping", "-u", "root"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  mariadb-init:
-    image: docker:cli
-    container_name: mcs1-init
-    user: root
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    environment:
-      MARIADB_DATABASE: ${MARIADB_DATABASE}
-      MARIADB_USER: ${MARIADB_USER}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
-    depends_on:
-      mariadb-columnstore:
-        condition: service_healthy 
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        set -e
-        
-        # Wait for mcs1 container to be running
-        echo "Waiting for mcs1 container to start..."
-        until docker top mcs1 > /dev/null 2>&1; do sleep 2; done
-
-        # PROVISIONING
-        echo "Checking Provisioning status..."
-        if docker exec mcs1 test -f /var/lib/columnstore/local/module; then
-           echo "ColumnStore is already provisioned."
-        else
-           echo "Provisioning ColumnStore (mcs1)..."
-           # Run provision. If it fails validation, we don't exit, we keep going
-           # because sometimes it's just a timeout on the first run.
-           docker exec mcs1 provision mcs1 || echo "Provisioning warning (check logs)"
-           
-           echo "Provisioning command finished. Waiting 10s for cluster restart..."
-           sleep 10
-        fi
-
-        # WAIT FOR DATABASE READINESS 
-        echo "Waiting for MariaDB service to accept connections..."
-        until docker exec mcs1 mariadb-admin ping -u root --silent; do
-            echo "Database is still starting up... (waiting 5s)"
-            sleep 5
-        done
-
-        # DATABASE CREATION (Via Docker Exec - 100% Reliable)
-        # We use 'docker exec' to run the SQL locally inside mcs1 as root.
-        # This bypasses the TCP 'unauthenticated' network errors.
-
-        echo "Creating application database and user via local socket..."
-        
-        docker exec -i mcs1 mariadb -u root <<EOSQL
-            -- Create the Database
-            CREATE DATABASE IF NOT EXISTS ${MARIADB_DATABASE};
-
-            -- Create the User (Standard MariaDB Auth)
-            CREATE USER IF NOT EXISTS '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
-            
-            -- Grant Permissions
-            GRANT ALL PRIVILEGES ON ${MARIADB_DATABASE}.* TO '${MARIADB_USER}'@'%';
-            
-            FLUSH PRIVILEGES;
-        EOSQL
-        
-        echo "Initialization for user '${MARIADB_USER}' completed successfully."
-  
   minio:
     image: minio/minio:latest
     ports:
@@ -175,6 +83,170 @@ services:
     user: root
     restart: always
 
+  mariadb-columnstore:
+    image: mariadb/columnstore
+    container_name: mcs1
+    hostname: mcs1
+    shm_size: '2gb'
+    privileged: true
+    ipc: host
+    ports:
+      - "3306:3306"
+      - "8640:8640"
+    environment:
+      # We still set these, but we will connect as 'admin' for setup
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_ROOT_HOST: '%'
+      CLUSTER: 'false'
+      PM1: 127.0.0.1
+      # PM1: mcs1
+    volumes:
+      - ${PROJ_DIR:-.}/mariadb-data:/var/lib/mysql
+      - ${PROJ_DIR:-.}/mariadb-columnstore:/var/lib/columnstore
+    restart: always
+    # Basic TCP check to see if port is open before init tries anything
+    healthcheck:
+      # test: ["CMD-SHELL", "cat < /dev/null > /dev/tcp/127.0.0.1/3306 || exit 1"]
+      test: ["CMD", "mariadb-admin", "ping", "-u", "root"]
+      interval: 10s
+      timeout: 5s
+      retries: 10  # Increased retries to handle the provision restart gap
+      start_period: 60s # Critical: Give it 1 minute to finish provisioning before checking
+
+  mariadb-init:
+    image: docker:cli
+    container_name: mcs1-init
+    user: root
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      MARIADB_DATABASE: ${MARIADB_DATABASE}
+      MARIADB_USER: ${MARIADB_USER}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+    depends_on:
+      mariadb-columnstore:
+        condition: service_healthy 
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        
+        # --- Helper Function: Wait for SQL Port ---
+        wait_for_sql() {
+            echo "   -> Waiting for MariaDB SQL connection..."
+            until docker exec mcs1 mariadb-admin ping -u root --silent; do
+                sleep 2
+            done
+            echo "   -> SQL Connection established."
+        }
+
+        echo "--- 1. Waiting for Container Start ---"
+        until docker top mcs1 > /dev/null 2>&1; do sleep 2; done
+
+        wait_for_sql
+
+        echo "--- 2. Checking ColumnStore Write Access ---"
+        # We try to create a table. If it fails (Error 1815), we count failures.
+        # If failures > threshold, we RESTART the container.
+        
+        MAX_RETRIES=60
+        RESTART_TRIGGERED=0
+        count=0
+        
+        while [ $$count -lt $$MAX_RETRIES ]; do
+            # Try to write
+            if docker exec -i mcs1 mariadb -u root -e "CREATE DATABASE IF NOT EXISTS _health_check; USE _health_check; CREATE TABLE IF NOT EXISTS _cs_test (id INT) ENGINE=ColumnStore; DROP TABLE _cs_test; DROP DATABASE _health_check;" > /dev/null 2>&1; then
+                echo "✅ Success: ColumnStore is Writable."
+                break
+            else
+                echo "⏳ DBRM is Read-Only. ($$count/$$MAX_RETRIES)"
+                
+                # THE FIX: If it's been stuck for 30 seconds (6 retries) and we haven't restarted yet...
+                if [ $$count -ge 6 ] && [ $$RESTART_TRIGGERED -eq 0 ]; then
+                    echo "⚠️ DETECTED ZOMBIE STATE (Controller dead). Restarting mcs1 container to fix..."
+                    docker restart mcs1
+                    RESTART_TRIGGERED=1
+                    echo "   -> Restart command sent. Waiting for reboot..."
+                    sleep 10
+                    wait_for_sql
+                    # Reset count to give it time to boot after restart
+                    count=0 
+                    continue
+                fi
+                
+                sleep 5
+                count=$$((count+1))
+            fi
+        done
+
+        if [ $$count -eq $$MAX_RETRIES ]; then
+            echo "❌ Critical Failure: ColumnStore never became writable."
+            exit 1
+        fi
+
+        echo "--- 3. Running Database Setup ---"
+        docker exec -i mcs1 mariadb -u root <<EOSQL
+            CREATE DATABASE IF NOT EXISTS ${MARIADB_DATABASE};
+            CREATE USER IF NOT EXISTS '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
+            GRANT ALL PRIVILEGES ON ${MARIADB_DATABASE}.* TO '${MARIADB_USER}'@'%';
+            FLUSH PRIVILEGES;
+        EOSQL
+        
+        echo "✅ Initialization completed successfully."
+
+    # entrypoint:
+    #   - /bin/sh
+    #   - -c
+    #   - |
+    #     set -e
+        
+    #     # Wait for mcs1 container to be running
+    #     echo "Waiting for mcs1 container to start..."
+    #     until docker top mcs1 > /dev/null 2>&1; do sleep 2; done
+
+    #     # PROVISIONING
+    #     echo "Checking Provisioning status..."
+    #     if docker exec mcs1 test -f /var/lib/columnstore/local/module; then
+    #        echo "ColumnStore is already provisioned."
+    #     else
+    #        echo "Provisioning ColumnStore (mcs1)..."
+    #        # Run provision. If it fails validation, we don't exit, we keep going
+    #        # because sometimes it's just a timeout on the first run.
+    #        docker exec mcs1 provision mcs1 || echo "Provisioning warning (check logs)"
+           
+    #        echo "Provisioning command finished. Waiting 10s for cluster restart..."
+    #        sleep 10
+    #     fi
+
+    #     # WAIT FOR DATABASE READINESS 
+    #     echo "Waiting for MariaDB service to accept connections..."
+    #     until docker exec mcs1 mariadb-admin ping -u root --silent; do
+    #         echo "Database is still starting up... (waiting 5s)"
+    #         sleep 5
+    #     done
+
+    #     # DATABASE CREATION (Via Docker Exec - 100% Reliable)
+    #     # We use 'docker exec' to run the SQL locally inside mcs1 as root.
+    #     # This bypasses the TCP 'unauthenticated' network errors.
+
+    #     echo "Creating application database and user via local socket..."
+        
+    #     docker exec -i mcs1 mariadb -u root <<EOSQL
+    #         -- Create the Database
+    #         CREATE DATABASE IF NOT EXISTS ${MARIADB_DATABASE};
+
+    #         -- Create the User (Standard MariaDB Auth)
+    #         CREATE USER IF NOT EXISTS '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
+            
+    #         -- Grant Permissions
+    #         GRANT ALL PRIVILEGES ON ${MARIADB_DATABASE}.* TO '${MARIADB_USER}'@'%';
+            
+    #         FLUSH PRIVILEGES;
+    #     EOSQL
+        
+    #     echo "Initialization for user '${MARIADB_USER}' completed successfully."
+  
   postgres:
     image: postgres:13
     environment:
@@ -185,10 +257,11 @@ services:
     volumes:
       - ${PROJ_DIR:-.}/postgres-db-volume:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
+      # test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}", "-d", "${POSTGRES_DB}"]
       interval: 10s
-      retries: 5
-      start_period: 5s
+      retries: 10
+      start_period: 60s
     restart: always
     configs:
       - source: postgres_init_script
@@ -196,22 +269,28 @@ services:
         mode: 0755
 
   mlflow:
-    build:
-      context: .
-      dockerfile: Dockerfile.mlflow
+    image: ghcr.io/mlflow/mlflow:latest
     ports:
       - "5000:5000"
     environment:
-      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_DEFAULT_REGION: us-east-1
+      MLFLOW_HOST: "0.0.0.0"
+      MLFLOW_SERVER_ALLOWED_HOSTS: "*"
     command: >
-      mlflow server
-      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
-      --default-artifact-root s3://mlflow/
-      --host 0.0.0.0
-      --port 5000
+      /bin/sh -c "
+      pip install --no-cache-dir psycopg2-binary boto3 &&
+      mlflow server \
+        --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
+        --default-artifact-root s3://mlflow/ \
+        --host 0.0.0.0 \
+        --port 5000 \
+        --serve-artifacts \
+        --allowed-hosts \"*\"
+      "
     depends_on:
       postgres:
         condition: service_healthy
@@ -241,7 +320,8 @@ services:
     ports:
       - "8080:8080"
     healthcheck:
-      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      # test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 30s
       timeout: 10s
       retries: 5
