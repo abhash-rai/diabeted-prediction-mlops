@@ -3,6 +3,7 @@
 **/airflow.cfg
 **/*.csv
 dataset/
+mlops/api/
 mlops/dags/
 mlops/jupyter-notebooks/
 mlops/logs/

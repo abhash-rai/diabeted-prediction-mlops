@@ -35,5 +35,5 @@ clean:
 	@echo "Pruning unused volumes..."
 	docker volume prune -f
 	@echo "Removing host directories..."
-	sudo rm -rf jupyter-notebooks logs mariadb-columnstore mariadb-data minio-data plugins postgres-db-volume redis-data
+	sudo rm -rf api jupyter-notebooks logs mariadb-columnstore mariadb-data minio-data plugins postgres-db-volume redis-data
 	@echo "All volumes and temporary data cleaned!"

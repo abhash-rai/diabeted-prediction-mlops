@@ -280,15 +280,17 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       MLFLOW_HOST: "0.0.0.0"
       MLFLOW_SERVER_ALLOWED_HOSTS: "*"
+      MLFLOW_S3_IGNORE_TLS: "true"
+      AWS_S3_ADDRESSING_STYLE: "path"
     command: >
       /bin/sh -c "
       pip install --no-cache-dir psycopg2-binary boto3 &&
       mlflow server \
         --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
-        --default-artifact-root s3://mlflow/ \
+        --artifacts-destination s3://mlflow/ \
+        --serve-artifacts \
         --host 0.0.0.0 \
         --port 5000 \
-        --serve-artifacts \
         --allowed-hosts \"*\"
       "
     depends_on:
@@ -297,6 +299,36 @@ services:
       minio:
         condition: service_healthy
     restart: always
+
+  # mlflow:
+  #   image: ghcr.io/mlflow/mlflow:latest
+  #   ports:
+  #     - "5000:5000"
+  #   environment:
+  #     MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
+  #     MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+  #     AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+  #     AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+  #     AWS_DEFAULT_REGION: us-east-1
+  #     MLFLOW_HOST: "0.0.0.0"
+  #     MLFLOW_SERVER_ALLOWED_HOSTS: "*"
+  #   command: >
+  #     /bin/sh -c "
+  #     pip install --no-cache-dir psycopg2-binary boto3 &&
+  #     mlflow server \
+  #       --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
+  #       --default-artifact-root s3://mlflow/ \
+  #       --host 0.0.0.0 \
+  #       --port 5000 \
+  #       --serve-artifacts \
+  #       --allowed-hosts \"*\"
+  #     "
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #     minio:
+  #       condition: service_healthy
+  #   restart: always
 
   redis:
     # Redis is limited to 7.2-bookworm due to licencing change
