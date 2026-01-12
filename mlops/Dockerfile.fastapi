@@ -15,12 +15,10 @@ COPY requirements-fastapi.txt /app/requirements-fastapi.txt
 # Docker will CACHE this layer. It won't re-run unless requirements.txt changes.
 RUN pip install --no-cache-dir -r /app/requirements-fastapi.txt
 
-# 4. Copy ONLY main.py from the scripts folder
-# Source (Host): scripts/main.py 
-# Destination (Container): /app/main.py
-COPY scripts/main.py /app/main.py
+# 4. Copy project
+COPY ./scripts/fastapi/ ./api/
 
 # 5. Expose port and run
 EXPOSE 8000
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

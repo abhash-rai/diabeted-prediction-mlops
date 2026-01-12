@@ -61,11 +61,18 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    # entrypoint: >
+    #   /bin/sh -c "
+    #   mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
+    #   mc mb myminio/mlflow --ignore-existing;
+    #   exit 0;
+    #   "
     entrypoint: >
       /bin/sh -c "
       mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
       mc mb myminio/mlflow --ignore-existing;
-      exit 0;
+      mc anonymous set download myminio/mlflow;
+      echo 'MinIO bucket setup complete';
       "
 
   jupyter:
@@ -274,30 +281,43 @@ services:
       - "5000:5000"
     environment:
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
+      MLFLOW_HOST: "0.0.0.0"
+      MLFLOW_SERVER_ALLOWED_HOSTS: "*"
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       AWS_DEFAULT_REGION: us-east-1
-      MLFLOW_HOST: "0.0.0.0"
-      MLFLOW_SERVER_ALLOWED_HOSTS: "*"
       MLFLOW_S3_IGNORE_TLS: "true"
       AWS_S3_ADDRESSING_STYLE: "path"
+    volumes:
+      - ${PROJ_DIR:-.}/mlruns:/mlruns 
     command: >
       /bin/sh -c "
       pip install --no-cache-dir psycopg2-binary boto3 &&
       mlflow server \
         --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
-        --artifacts-destination s3://mlflow/ \
-        --serve-artifacts \
-        --host 0.0.0.0 \
-        --port 5000 \
+        --default-artifact-root s3://mlflow/ \
+        --host 0.0.0.0 
         --allowed-hosts \"*\"
       "
+    # command: >
+    #   /bin/sh -c "
+    #   pip install --no-cache-dir psycopg2-binary boto3 &&
+    #   mlflow server \
+    #     --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
+    #     --artifacts-destination s3://mlflow/ \
+    #     --serve-artifacts \
+    #     --host 0.0.0.0 \
+    #     --port 5000 \
+    #     --allowed-hosts \"*\"
+    #   "
     depends_on:
       postgres:
         condition: service_healthy
       minio:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     restart: always
 
   # mlflow:
@@ -361,14 +381,13 @@ services:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       AWS_DEFAULT_REGION: us-east-1
-      
-      # --- Anti-Hang Fixes ---
+      MLFLOW_S3_IGNORE_TLS: "true"
+      MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR: "False"
       AWS_EC2_METADATA_DISABLED: "true"
       AWS_S3_ADDRESSING_STYLE: "path"
-      MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR: "False"
     volumes:
       # Mount code for live reloading during development
-      - ${PROJ_DIR:-.}/api:/app/api
+      - ${PROJ_DIR:-.}/api:/app
     depends_on:
       mlflow:
         condition: service_started
@@ -600,6 +619,7 @@ services:
 
 volumes:
 
+  api:
   postgres-db-volume:
   minio-data:
   mariadb-data:

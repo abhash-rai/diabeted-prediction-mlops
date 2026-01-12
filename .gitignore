@@ -3,9 +3,11 @@
 **/airflow.cfg
 **/*.csv
 dataset/
+mlops/config/
 mlops/api/
 mlops/dags/
 mlops/jupyter-notebooks/
+mlops/mlruns/
 mlops/logs/
 mlops/mariadb-columnstore/
 mlops/mariadb-data/

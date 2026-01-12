@@ -1138,6 +1138,8 @@ def data_pre_processing():
     print(f"Split data into train-test.")
 
     '''Encoding'''
+    target_le = LabelEncoder()
+
     ordinal_cols = [
         'education_level', 'income_level', 'smoking_status', 
         'bp_category', 'bmi_category', 'age_category'
@@ -1166,25 +1168,16 @@ def data_pre_processing():
     preprocessor.set_output(transform="pandas")
 
     # setting mlflow configs
+    os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] = "5"     # 5 seconds max per request
+    os.environ["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] = "1" # Only try once, don't wait
     os.environ["GIT_PYTHON_REFRESH"] = "quiet"
+    os.environ["MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR"] = "False"
     mlflow.set_tracking_uri("http://mlflow:5000")
-
     mlflow.set_experiment("diabetes_prediction_experiment")
+
     with mlflow.start_run() as run:
         print(f"[Mlflow] Starting Run ID: {run.info.run_id}")
-        preprocessor.fit(X_train)
-        model_info = mlflow.sklearn.log_model(
-            sk_model=preprocessor,
-            name="preprocessing_pipeline",
-            registered_model_name="Diabetes_Preprocessor_Prod"
-        )
-        print("Processor successfully fitted and registered to MLflow.")
-        print(f"Model URI: {model_info.model_uri}")
 
-    mlflow.set_experiment("diabetes_prediction_experiment")
-    target_le = LabelEncoder()
-    with mlflow.start_run() as run:
-        print(f"[Mlflow] Starting Run ID: {run.info.run_id}")
         target_le.fit(y_train)
         mlflow.sklearn.log_model(
             sk_model=target_le,
@@ -1192,6 +1185,40 @@ def data_pre_processing():
             registered_model_name="Diabetes_Target_Encoder"
         )
         print("Target Encoder registered successfully.")
+
+        preprocessor.fit(X_train)
+        model_info = mlflow.sklearn.log_model(
+            sk_model=preprocessor,
+            name="preprocessing_pipeline",
+            registered_model_name="Diabetes_Preprocessor"
+        )
+        print("Processor successfully fitted and registered to MLflow.")
+
+        def build_feature_schema(X_train):
+            schema = {}
+            for col in X_train.columns:
+                s = X_train[col]
+                if s.dtype == 'object' or s.dtype.name == 'category':
+                    schema[col] = {
+                        "type": "categorical",
+                        "required": True,
+                        "allow_null": bool(s.isnull().any()),
+                        "allowed_values": sorted(s.dropna().unique().tolist())
+                    }
+                else:
+                    schema[col] = {
+                        "type": "numeric",
+                        "required": True,
+                        "allow_null": bool(s.isnull().any()),
+                        "min": float(s.min()),
+                        "max": float(s.max()),
+                        "integer_only": bool(np.allclose(s.dropna() % 1, 0))
+                    }
+            return schema
+        schema = build_feature_schema(X_train)
+        mlflow.log_dict(schema, "feature_schema.json")
+        print("X_train schema successfully registered to MLflow.")
+        
         print(f"Model URI: {model_info.model_uri}")
 
     X_train_processed = preprocessor.transform(X_train)
@@ -1288,12 +1315,18 @@ def model_development():
         return search.best_estimator_, search.best_params_
 
     mlflow_current_run_id = None
+
+    # setting mlflow configs
+    os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] = "5"     # 5 seconds max per request
+    os.environ["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] = "1" # Only try once, don't wait
     os.environ["GIT_PYTHON_REFRESH"] = "quiet"
+    os.environ["MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR"] = "False"
     mlflow.set_tracking_uri("http://mlflow:5000")
     mlflow.set_experiment("diabetes_prediction_experiment")
+
     with mlflow.start_run() as run:
         print(f"Starting Ensemble Run ID: {run.info.run_id}")
-        mlflow_current_run = run.info.run_id
+        mlflow_current_run_id = run.info.run_id
         
         # 1. Logistic Regression
         best_lr, lr_best_params = tune_model(LogisticRegression(), lr_params, X_train, y_train, "LogisticRegression")
@@ -1334,7 +1367,7 @@ def model_development():
 
     redis_conn = get_redis_conn()
     try:
-        r.set(mlflow_model_run_id_key_name, mlflow_current_run_id)
+        redis_conn.set(mlflow_model_run_id_key_name, mlflow_current_run_id)
     finally:
         redis_conn.close()
 
@@ -1345,11 +1378,12 @@ def model_evaluation():
     from mlflow.tracking import MlflowClient
 
     def evaluate_and_promote_model(run_id, model_name, X_test, y_test, threshold=0.75):
+
+        # setting mlflow configs
+        os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] = "5"     # 5 seconds max per request
+        os.environ["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] = "1" # Only try once, don't wait
         os.environ["GIT_PYTHON_REFRESH"] = "quiet"
         os.environ["MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR"] = "False"
-        # os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-        # os.environ["AWS_S3_ADDRESSING_STYLE"] = "path"
-        
         mlflow.set_tracking_uri("http://mlflow:5000")
         
         client = MlflowClient()
@@ -1404,7 +1438,7 @@ def model_evaluation():
         buffer = BytesIO(serialized_array)
         y_test = np.load(buffer, allow_pickle=False)
 
-        mlflow_run_id = r.get(mlflow_model_run_id_key_name).decode('utf-8')
+        mlflow_run_id = redis_conn.get(mlflow_model_run_id_key_name).decode('utf-8')
     finally:
         redis_conn.close()
 
