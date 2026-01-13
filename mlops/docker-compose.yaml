@@ -61,12 +61,6 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    # entrypoint: >
-    #   /bin/sh -c "
-    #   mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
-    #   mc mb myminio/mlflow --ignore-existing;
-    #   exit 0;
-    #   "
     entrypoint: >
       /bin/sh -c "
       mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
@@ -164,14 +158,14 @@ services:
         while [ $$count -lt $$MAX_RETRIES ]; do
             # Try to write
             if docker exec -i mcs1 mariadb -u root -e "CREATE DATABASE IF NOT EXISTS _health_check; USE _health_check; CREATE TABLE IF NOT EXISTS _cs_test (id INT) ENGINE=ColumnStore; DROP TABLE _cs_test; DROP DATABASE _health_check;" > /dev/null 2>&1; then
-                echo "✅ Success: ColumnStore is Writable."
+                echo "Success: ColumnStore is Writable."
                 break
             else
-                echo "⏳ DBRM is Read-Only. ($$count/$$MAX_RETRIES)"
+                echo "DBRM is Read-Only. ($$count/$$MAX_RETRIES)"
                 
                 # THE FIX: If it's been stuck for 30 seconds (6 retries) and we haven't restarted yet...
                 if [ $$count -ge 6 ] && [ $$RESTART_TRIGGERED -eq 0 ]; then
-                    echo "⚠️ DETECTED ZOMBIE STATE (Controller dead). Restarting mcs1 container to fix..."
+                    echo "DETECTED ZOMBIE STATE (Controller dead). Restarting mcs1 container to fix..."
                     docker restart mcs1
                     RESTART_TRIGGERED=1
                     echo "   -> Restart command sent. Waiting for reboot..."
@@ -188,7 +182,7 @@ services:
         done
 
         if [ $$count -eq $$MAX_RETRIES ]; then
-            echo "❌ Critical Failure: ColumnStore never became writable."
+            echo "Critical Failure: ColumnStore never became writable."
             exit 1
         fi
 
@@ -200,60 +194,8 @@ services:
             FLUSH PRIVILEGES;
         EOSQL
         
-        echo "✅ Initialization completed successfully."
+        echo "Initialization completed successfully."
 
-    # entrypoint:
-    #   - /bin/sh
-    #   - -c
-    #   - |
-    #     set -e
-        
-    #     # Wait for mcs1 container to be running
-    #     echo "Waiting for mcs1 container to start..."
-    #     until docker top mcs1 > /dev/null 2>&1; do sleep 2; done
-
-    #     # PROVISIONING
-    #     echo "Checking Provisioning status..."
-    #     if docker exec mcs1 test -f /var/lib/columnstore/local/module; then
-    #        echo "ColumnStore is already provisioned."
-    #     else
-    #        echo "Provisioning ColumnStore (mcs1)..."
-    #        # Run provision. If it fails validation, we don't exit, we keep going
-    #        # because sometimes it's just a timeout on the first run.
-    #        docker exec mcs1 provision mcs1 || echo "Provisioning warning (check logs)"
-           
-    #        echo "Provisioning command finished. Waiting 10s for cluster restart..."
-    #        sleep 10
-    #     fi
-
-    #     # WAIT FOR DATABASE READINESS 
-    #     echo "Waiting for MariaDB service to accept connections..."
-    #     until docker exec mcs1 mariadb-admin ping -u root --silent; do
-    #         echo "Database is still starting up... (waiting 5s)"
-    #         sleep 5
-    #     done
-
-    #     # DATABASE CREATION (Via Docker Exec - 100% Reliable)
-    #     # We use 'docker exec' to run the SQL locally inside mcs1 as root.
-    #     # This bypasses the TCP 'unauthenticated' network errors.
-
-    #     echo "Creating application database and user via local socket..."
-        
-    #     docker exec -i mcs1 mariadb -u root <<EOSQL
-    #         -- Create the Database
-    #         CREATE DATABASE IF NOT EXISTS ${MARIADB_DATABASE};
-
-    #         -- Create the User (Standard MariaDB Auth)
-    #         CREATE USER IF NOT EXISTS '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
-            
-    #         -- Grant Permissions
-    #         GRANT ALL PRIVILEGES ON ${MARIADB_DATABASE}.* TO '${MARIADB_USER}'@'%';
-            
-    #         FLUSH PRIVILEGES;
-    #     EOSQL
-        
-    #     echo "Initialization for user '${MARIADB_USER}' completed successfully."
-  
   postgres:
     image: postgres:13
     environment:
@@ -300,17 +242,6 @@ services:
         --host 0.0.0.0 
         --allowed-hosts \"*\"
       "
-    # command: >
-    #   /bin/sh -c "
-    #   pip install --no-cache-dir psycopg2-binary boto3 &&
-    #   mlflow server \
-    #     --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
-    #     --artifacts-destination s3://mlflow/ \
-    #     --serve-artifacts \
-    #     --host 0.0.0.0 \
-    #     --port 5000 \
-    #     --allowed-hosts \"*\"
-    #   "
     depends_on:
       postgres:
         condition: service_healthy
@@ -319,36 +250,6 @@ services:
       minio-init:
         condition: service_completed_successfully
     restart: always
-
-  # mlflow:
-  #   image: ghcr.io/mlflow/mlflow:latest
-  #   ports:
-  #     - "5000:5000"
-  #   environment:
-  #     MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow
-  #     MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-  #     AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-  #     AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-  #     AWS_DEFAULT_REGION: us-east-1
-  #     MLFLOW_HOST: "0.0.0.0"
-  #     MLFLOW_SERVER_ALLOWED_HOSTS: "*"
-  #   command: >
-  #     /bin/sh -c "
-  #     pip install --no-cache-dir psycopg2-binary boto3 &&
-  #     mlflow server \
-  #       --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/mlflow \
-  #       --default-artifact-root s3://mlflow/ \
-  #       --host 0.0.0.0 \
-  #       --port 5000 \
-  #       --serve-artifacts \
-  #       --allowed-hosts \"*\"
-  #     "
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #     minio:
-  #       condition: service_healthy
-  #   restart: always
 
   redis:
     # Redis is limited to 7.2-bookworm due to licencing change

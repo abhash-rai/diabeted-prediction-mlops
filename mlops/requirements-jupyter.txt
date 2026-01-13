@@ -11,3 +11,4 @@ psycopg2-binary==2.9.11
 mlflow==3.8.1
 scikit-learn==1.7.2
 xgboost==3.1.2
+evidently==0.7.20

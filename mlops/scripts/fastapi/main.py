@@ -3,14 +3,20 @@ import json
 import logging
 import pandas as pd
 import mlflow.sklearn
+from pydantic import BaseModel
+from sqlalchemy import create_engine, text
 from mlflow.tracking import MlflowClient
 from fastapi import FastAPI, HTTPException, Body
 from fastapi.openapi.utils import get_openapi
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from contextlib import asynccontextmanager
 from typing import List, Literal, Dict, Any, Tuple, Union
 from pydantic import Field, create_model, ValidationError
+
+class ReportRequest(BaseModel):
+    filename: str
+    html: str
 
 # ==========================================
 # 0. Configuration
@@ -23,6 +29,8 @@ MLFLOW_TRACKING_URI = "http://mlflow:5000"
 MODEL_NAME = "Diabetes_Voting_Ensemble"
 PREPROCESSOR_NAME = "Diabetes_Preprocessor"
 TARGET_ENCODER_NAME = "Diabetes_Target_Encoder"
+
+PREDICTION_LOGS_DB_SETUP_COMPLTE = False
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -38,6 +46,98 @@ ml_artifacts = {
 # ==========================================
 # 1. Utility Functions
 # ==========================================
+def get_db_engine():
+    POSTGRES_USER = "admin"
+    POSTGRES_PASSWORD = "admin"
+    POSTGRES_HOST = "postgres"
+    POSTGRES_PORT = "5432"
+    POSTGRES_DB = "prediction_logs"
+    DATABASE_URL = f"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+    return create_engine(DATABASE_URL, future=True)
+
+def setup_prediction_logs_tables():
+    CREATE_TABLE_QUERY = """
+        CREATE TABLE IF NOT EXISTS prediction_logs (
+            id SERIAL PRIMARY KEY,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            
+            -- The Prediction Result
+            diabetes_stage VARCHAR(50) NOT NULL,
+
+            -- Demographics
+            age INTEGER NOT NULL,
+            gender VARCHAR(50) NOT NULL,
+            ethnicity VARCHAR(50) NOT NULL,
+            education_level VARCHAR(50) NOT NULL,
+            income_level VARCHAR(50) NOT NULL,
+            employment_status VARCHAR(50) NOT NULL,
+            age_category VARCHAR(50) NOT NULL,
+
+            -- Lifestyle
+            smoking_status VARCHAR(50) NOT NULL,
+            alcohol_consumption_per_week INTEGER NOT NULL,
+            physical_activity_minutes_per_week DOUBLE PRECISION NOT NULL,
+            diet_score DOUBLE PRECISION NOT NULL,
+            sleep_hours_per_day DOUBLE PRECISION NOT NULL,
+            screen_time_hours_per_day DOUBLE PRECISION NOT NULL,
+            lifestyle_score DOUBLE PRECISION NOT NULL,
+
+            -- Medical History
+            family_history_diabetes INTEGER NOT NULL,
+            hypertension_history INTEGER NOT NULL,
+            cardiovascular_history INTEGER NOT NULL,
+            has_metabolic_syndrome INTEGER NOT NULL,
+
+            -- Vitals & Measurements
+            bmi DOUBLE PRECISION NOT NULL,
+            bmi_category VARCHAR(50) NOT NULL,
+            waist_to_hip_ratio DOUBLE PRECISION NOT NULL,
+            heart_rate DOUBLE PRECISION NOT NULL,
+            bp_category VARCHAR(50) NOT NULL,
+            mean_arterial_pressure DOUBLE PRECISION NOT NULL,
+
+            -- Lab Results
+            hdl_cholesterol INTEGER NOT NULL,
+            ldl_cholesterol INTEGER NOT NULL,
+            cholesterol_hdl_ratio DOUBLE PRECISION NOT NULL,
+            triglycerides INTEGER NOT NULL,
+            glucose_fasting INTEGER NOT NULL,
+            glucose_postprandial INTEGER NOT NULL,
+            triglyceride_glucose_index DOUBLE PRECISION NOT NULL,
+            insulin_level DOUBLE PRECISION NOT NULL,
+            hba1c DOUBLE PRECISION NOT NULL
+        );
+    """
+    engine = get_db_engine()
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(CREATE_TABLE_QUERY))
+            # Some older SQLAlchemy versions require explicit commit for DDL
+            if hasattr(conn, 'commit'):
+                conn.commit()
+        print(f"Database initialized successfully.")
+    except Exception as e:
+        print(f"Database initialization failed: {e}")
+
+def save_log_to_db(input_data: dict, prediction_result: str):
+    columns = list(input_data.keys()) + ["diabetes_stage"]
+    values_placeholder = ", ".join([f":{col}" for col in columns])
+    columns_str = ", ".join(columns)
+    
+    sql = f"INSERT INTO prediction_logs ({columns_str}) VALUES ({values_placeholder})"
+    
+    data_to_insert = input_data.copy()
+    data_to_insert["diabetes_stage"] = prediction_result
+    
+    engine = get_db_engine()
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(sql), data_to_insert)
+            if hasattr(conn, 'commit'):
+                conn.commit()
+    except Exception as e:
+        print(f"Failed to log prediction to DB: {e}")
+
 def get_latest_version_details(client: MlflowClient, model_name: str) -> Tuple[int, str]:
     results = client.search_model_versions(
         filter_string=f"name='{model_name}'",
@@ -64,7 +164,12 @@ def build_input_model(schema: dict):
             default = ... if required else None
             fields[col] = (
                 Union[float, int, None] if not required else Union[float, int], 
-                Field(default, ge=rules.get("min"), le=rules.get("max"), description=f"Numeric: {col}")
+                Field(
+                    default, 
+                    # ge=rules.get("min"), 
+                    # le=rules.get("max"), 
+                    description=f"Numeric: {col}"
+                )
             )
         elif rules["type"] == "categorical":
             allowed = tuple(rules.get("allowed_values", []))
@@ -214,7 +319,17 @@ def run_inference(data_list: List[Dict[str, Any]]) -> List[str]:
     target_encoder = ml_artifacts["target_encoder"]
 
     if not Validator:
-        raise HTTPException(status_code=503, detail="System not ready")
+        try:
+            resources = load_ml_resources()
+        except:
+            raise HTTPException(status_code=503, detail="System not ready")
+        ml_artifacts.update(resources)
+        Validator = ml_artifacts["input_validator"]
+        preprocessor = ml_artifacts["preprocessor"]
+        model = ml_artifacts["model"]
+        target_encoder = ml_artifacts["target_encoder"]
+        if not Validator:
+            raise HTTPException(status_code=503, detail="System not ready")
 
     # 1. Validate
     try:
@@ -257,13 +372,61 @@ def predict_single(payload: Dict[str, Any] = Body(...)):
     Predict for a single patient. 
     (Schema will be populated in Swagger UI after model loads).
     """
+    global PREDICTION_LOGS_DB_SETUP_COMPLTE
+
+    if not PREDICTION_LOGS_DB_SETUP_COMPLTE:
+        setup_prediction_logs_tables()
+
     results = run_inference([payload])
+
+    save_log_to_db(payload, results[0])
+
     return {"prediction": results[0]}
 
-@app.post("/predict/batch")
-def predict_batch(payload: List[Dict[str, Any]] = Body(...)):
+# @app.post("/predict/batch")
+# def predict_batch(payload: List[Dict[str, Any]] = Body(...)):
+#     """
+#     Predict for multiple patients.
+#     """
+#     results = run_inference(payload)
+#     return {"batch_size": len(results), "predictions": results}
+
+@app.post("/save-report")
+def save_report(req: ReportRequest):
+    out_path = os.path.join("static", req.filename)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(req.html)
+
+    return {"msg": "saved", "path": f"/static/{req.filename}"}
+
+@app.get("/monitoring", response_class=HTMLResponse)
+async def get_monitoring_report():
     """
-    Predict for multiple patients.
+    Serves the Evidently AI Drift Report.
     """
-    results = run_inference(payload)
-    return {"batch_size": len(results), "predictions": results}
+    # Use absolute path for safety, or relative if you are sure of the working dir
+    report_path = os.path.join("static", "diabetes_drift_report.html")
+    
+    if os.path.exists(report_path):
+        return FileResponse(report_path)
+    
+    # Fallback if the monitor script hasn't run yet
+    return """
+    <html>
+        <head>
+            <title>Status: Pending</title>
+            <style>
+                body { font-family: sans-serif; text-align: center; padding-top: 50px; background-color: #f8f9fa; }
+                .card { background: white; padding: 40px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: inline-block; }
+                h1 { color: #6c757d; }
+            </style>
+        </head>
+        <body>
+            <div class="card">
+                <h1>📉 No Report Found</h1>
+                <p>The monitoring service has not generated a drift report yet.</p>
+                <p>Please wait for the scheduled job to run or trigger it manually.</p>
+            </div>
+        </body>
+    </html>
+    """

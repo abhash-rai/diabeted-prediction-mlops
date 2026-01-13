@@ -3,12 +3,15 @@ newstart:
 	@mkdir -p ./mlruns ./api ./jupyter-notebooks ./dags ./logs ./plugins
 	cp -r ./scripts/fastapi/. ./api/
 	cp ./scripts/diabetes_pipeline.py ./dags/
+	cp ./scripts/model_monitoring_pipeline.py ./dags/
 	cp ./scripts/Ad_Hoc_Analysis_Raw_Querying.ipynb ./jupyter-notebooks/
 	cp ./scripts/Exploratory_Data_Analysis.ipynb ./jupyter-notebooks/
 	cp ./scripts/Standardized_Reporting_Data_Marts.ipynb ./jupyter-notebooks/
-	cp ./scripts/test_etl.ipynb ./jupyter-notebooks/
-	cp ./scripts/test_modeling.ipynb ./jupyter-notebooks/
-	cp ./scripts/test_mlflow.ipynb ./jupyter-notebooks/
+	#cp ./scripts/test_etl.ipynb ./jupyter-notebooks/
+	#cp ./scripts/test_modeling.ipynb ./jupyter-notebooks/
+	#cp ./scripts/test_mlflow.ipynb ./jupyter-notebooks/
+	#cp ./scripts/test_postgres.ipynb ./jupyter-notebooks/
+	#cp ./scripts/test_evidently_ai.ipynb ./jupyter-notebooks/
 	HOST_UID=$(shell id -u) docker compose up -d --build
 	@echo "Waiting for mcs1 to initialize..."
 	sleep 10
