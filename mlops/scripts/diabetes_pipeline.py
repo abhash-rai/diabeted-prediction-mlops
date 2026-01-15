@@ -1279,25 +1279,6 @@ def model_development():
     finally:
         redis_conn.close()
 
-    lr_params = {
-        'C': uniform(0.1, 10),
-        'solver': ['lbfgs', 'saga'], 
-        'max_iter': [1000] 
-    }
-
-    rf_params = {
-        'n_estimators': randint(50, 200),
-        'max_depth': randint(3, 10),
-        'min_samples_split': randint(2, 10)
-    }
-
-    xgb_params = {
-        'n_estimators': randint(50, 200),
-        'learning_rate': uniform(0.01, 0.3),
-        'max_depth': randint(3, 10),
-        'subsample': uniform(0.6, 0.4)
-    }
-
     def tune_model(model, params, X, y, name, n_iter=1):
         print(f"⚡ Tuning {name}...")
         # cv=5 and n_iter=2 (low iterations for speed pipeline testing)
@@ -1324,38 +1305,32 @@ def model_development():
     mlflow.set_tracking_uri("http://mlflow:5000")
     mlflow.set_experiment("diabetes_prediction_experiment")
 
+    lr_params = {'C': uniform(0.1, 10), 'solver': ['lbfgs', 'saga'],  'max_iter': [1000]}
+    rf_params = {'n_estimators': randint(50, 200), 'max_depth': randint(3, 10), 'min_samples_split': randint(2, 10)}
+    xgb_params = {'n_estimators': randint(50, 200), 'learning_rate': uniform(0.01, 0.3), 'max_depth': randint(3, 10), 'subsample': uniform(0.6, 0.4)}
+    
     with mlflow.start_run() as run:
         print(f"Starting Ensemble Run ID: {run.info.run_id}")
         mlflow_current_run_id = run.info.run_id
         
-        # 1. Logistic Regression
-        best_lr, lr_best_params = tune_model(LogisticRegression(), lr_params, X_train, y_train, "LogisticRegression")
-        
-        # 2. Random Forest
-        best_rf, rf_best_params = tune_model(RandomForestClassifier(), rf_params, X_train, y_train, "RandomForest")
-        
-        # 3. XGBoost
-        best_xgb, xgb_best_params = tune_model(XGBClassifier(eval_metric='logloss'), xgb_params, X_train, y_train, "XGBoost")
-
-        # Prefix keys (e.g. 'lr_C') so they don't overwrite each other in MLflow
+        best_lr, lr_best_params = tune_model(LogisticRegression(), lr_params, X_train, y_train, "LogisticRegression") # Logistic Regression
+        best_rf, rf_best_params = tune_model(RandomForestClassifier(), rf_params, X_train, y_train, "RandomForest") # Random Forest
+        best_xgb, xgb_best_params = tune_model(XGBClassifier(eval_metric='logloss'), xgb_params, X_train, y_train, "XGBoost") # XGBoost
         mlflow.log_params({f"lr_{k}": v for k, v in lr_best_params.items()})
         mlflow.log_params({f"rf_{k}": v for k, v in rf_best_params.items()})
         mlflow.log_params({f"xgb_{k}": v for k, v in xgb_best_params.items()})
 
         print("⚡ Training Final Voting Ensemble...")
-        
         ensemble = VotingClassifier(
             estimators=[
                 ('lr', best_lr),
                 ('rf', best_rf),
-                # ('xgb', best_xgb)
+                ('xgb', best_xgb)
             ],
             voting='soft',
             weights=[1, 2, 2]
         )
-        
         ensemble.fit(X_train, y_train)
-
         mlflow.sklearn.log_model(
             sk_model=ensemble,
             name="voting_ensemble",
