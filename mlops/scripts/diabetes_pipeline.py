@@ -1334,13 +1334,13 @@ def model_development():
         # 2. Random Forest
         best_rf, rf_best_params = tune_model(RandomForestClassifier(), rf_params, X_train, y_train, "RandomForest")
         
-        # # 3. XGBoost (Use Encoded Y)
-        # best_xgb, xgb_best_params = tune_model(XGBClassifier(eval_metric='logloss'), xgb_params, X_train, y_train, "XGBoost")
+        # 3. XGBoost
+        best_xgb, xgb_best_params = tune_model(XGBClassifier(eval_metric='logloss'), xgb_params, X_train, y_train, "XGBoost")
 
         # Prefix keys (e.g. 'lr_C') so they don't overwrite each other in MLflow
         mlflow.log_params({f"lr_{k}": v for k, v in lr_best_params.items()})
         mlflow.log_params({f"rf_{k}": v for k, v in rf_best_params.items()})
-        # mlflow.log_params({f"xgb_{k}": v for k, v in xgb_best_params.items()})
+        mlflow.log_params({f"xgb_{k}": v for k, v in xgb_best_params.items()})
 
         print("⚡ Training Final Voting Ensemble...")
         
@@ -1351,8 +1351,7 @@ def model_development():
                 # ('xgb', best_xgb)
             ],
             voting='soft',
-            # weights=[1, 2, 3]
-            weights=[1, 2]
+            weights=[1, 2, 2]
         )
         
         ensemble.fit(X_train, y_train)
