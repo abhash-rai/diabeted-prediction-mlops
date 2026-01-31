@@ -65,7 +65,7 @@ def extract_data():
     
     minio_client = get_minio_client()
     minio_bucket = "diabetes-raw"
-    minio_object = "diabetes_dataset.csv"
+    minio_object = "diabetes.csv"
 
     try:
         response = minio_client.get_object(minio_bucket, minio_object)

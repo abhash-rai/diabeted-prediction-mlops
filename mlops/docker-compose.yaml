@@ -56,17 +56,49 @@ services:
       retries: 3
     restart: always
 
+  # minio-init:
+  #   image: alpine:latest
+  #   depends_on:
+  #     minio:
+  #       condition: service_healthy
+  #   entrypoint: >
+  #     /bin/sh -c "
+  #     apk add --no-cache curl;
+  #     curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc;
+  #     chmod +x /usr/local/bin/mc;
+  #     mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
+  #     mc mb myminio/mlflow --ignore-existing;
+  #     mc anonymous set download myminio/mlflow;
+  #     echo 'MLflow bucket setup complete';
+  #     mc mb myminio/diabetes-raw --ignore-existing;
+  #     echo 'Diabetes-raw bucket created';
+  #     curl -L '${DIABETES_CSV_GOOGLE_DRIVE_LINK}' -o /tmp/diabetes.csv;
+  #     mc cp /tmp/diabetes.csv myminio/diabetes-raw/diabetes.csv;
+  #     echo 'CSV file uploaded to diabetes-raw bucket';
+  #     echo 'MinIO initialization complete';
+  #     "
+  
   minio-init:
-    image: minio/mc:latest
+    image: python:3.11-alpine
     depends_on:
       minio:
         condition: service_healthy
     entrypoint: >
       /bin/sh -c "
+      apk add --no-cache curl;
+      pip install --no-cache-dir gdown;
+      curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc;
+      chmod +x /usr/local/bin/mc;
       mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
       mc mb myminio/mlflow --ignore-existing;
       mc anonymous set download myminio/mlflow;
-      echo 'MinIO bucket setup complete';
+      echo 'MLflow bucket setup complete';
+      mc mb myminio/diabetes-raw --ignore-existing;
+      echo 'Diabetes-raw bucket created';
+      gdown '${DIABETES_CSV_GOOGLE_DRIVE_LINK}' -O /tmp/diabetes.csv;
+      mc cp /tmp/diabetes.csv myminio/diabetes-raw/diabetes.csv;
+      echo 'CSV file uploaded to diabetes-raw bucket';
+      echo 'MinIO initialization complete';
       "
 
   jupyter:

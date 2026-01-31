@@ -16,6 +16,14 @@ newstart:
 	@echo "Waiting for mcs1 to initialize..."
 	sleep 10
 	docker exec mcs1 provision mcs1
+	@echo "Waiting for Airflow to initialize..."
+	sleep 15
+	@echo "Unpausing and triggering DAGs..."
+	docker compose exec airflow-scheduler airflow dags unpause diabetes_pipeline
+# 	docker compose exec airflow-scheduler airflow dags unpause model_monitoring_pipeline
+# 	docker compose exec airflow-scheduler airflow dags trigger diabetes_pipeline
+# 	docker compose exec airflow-scheduler airflow dags trigger model_monitoring_pipeline
+	@echo "MLOps Platform is ready!"
 
 up:
 	@echo "Starting MLOps Platform with User ID: $(shell id -u)"
