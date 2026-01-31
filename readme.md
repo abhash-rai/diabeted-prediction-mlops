@@ -7,6 +7,8 @@ This work is based on: [https://www.kaggle.com/datasets/mohankrishnathalla/diabe
 
 ## System Architecture
 
+<img width="2735" height="1864" alt="full-pipeline" src="https://github.com/user-attachments/assets/b302a685-9107-4842-b0f2-dc5c04ba0b1f" />
+
 *   **MinIO:** S3-compatible object storage for raw datasets and MLflow artifacts.
 *   **Airflow (Celery Executor):** Scalable workflow orchestration for ETL, training, and monitoring pipelines.
 *   **MariaDB ColumnStore:** Columnar database optimized for high-performance Data Marts.
@@ -78,24 +80,22 @@ make newstart
 
 ## Usage Guide
 
-### 1. Data Ingestion (MinIO)
-1.  Download the **Diabetes Health Indicators Dataset** from [Kaggle](https://www.kaggle.com/datasets/mohankrishnathalla/diabetes-health-indicators-dataset).
-2.  Open the [MinIO Console](http://localhost:9001).
-3.  Create a bucket named **`diabetes-raw`**.
-4.  Upload `diabetes_dataset.csv` to this bucket.
-
-### 2. Pipeline Execution (Airflow)
+### 1. Pipeline Execution (Airflow)
 1.  Access the [Airflow UI](http://localhost:8080).
 2.  Locate the **`diabetes_pipeline`** DAG.
-3.  Toggle the **Unpause** switch to trigger the workflow.
+      <img width="805" height="92" alt="airflow_diabetes_pipeline" src="https://github.com/user-attachments/assets/8487bd6b-85cd-40f0-a126-19075e86a8e2" />
+      
+3.  Press the **trigger** switch to trigger the workflow.
 4.  Wait for completion. This pipeline processes raw data, populates MariaDB ColumnStore, and registers the model in MLflow.
     *   *Note: Schedule intervals and ownership can be modified directly in the DAG file.*
 
-### 3. Inference & Monitoring (FastAPI)
+### 2. Inference & Monitoring (FastAPI)
 1.  **Predict:** Go to [http://localhost:8000](http://localhost:8000), enter patient vitals, and click **Predict Risk**.
+      <img width="761" height="567" alt="webapp_inference_page" src="https://github.com/user-attachments/assets/cbebd6e6-364c-4ae4-8428-a0e8ca24f300" />
+
 2.  **Monitor:** After accumulating predictions, return to Airflow and trigger the **`evidently_pipeline`**. Once complete, view the Data Drift Report at [http://localhost:8000/monitoring](http://localhost:8000/monitoring).
 
-### 4. Advanced Analytics (Jupyter Lab)
+### 3. Advanced Analytics (Jupyter Lab)
 Navigate to [Jupyter Lab](http://localhost:8888). The `make newstart` command has automatically populated the workspace with these notebooks:
 
 *   **`Exploratory_Data_Analysis.ipynb`**: Statistical visualization of raw data.
